@@ -103,6 +103,7 @@ inline constexpr bool skip_teardown = true;
 #endif
 
 inline bool repl_worker = false;
+inline bool c_cell = false;
 struct CellError {};
 void reset_cell_diagnostics();
 
