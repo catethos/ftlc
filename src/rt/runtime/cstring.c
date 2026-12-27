@@ -1243,13 +1243,11 @@ static void __ftl_msort2(char* a, char* tmp, unsigned long n, unsigned long sz,
   for (unsigned long lo = 0; lo < n; lo += 8) {
     char *r = a + lo * sz, *e = a + (lo + 8 < n ? lo + 8 : n) * sz;
     for (char* p = r + sz; p < e; p += sz) {
-      char* q = p;
-      if (cmp(q - sz, p) <= 0) continue;
+      char* q = p - sz;
+      if (cmp(q, p) <= 0) continue;
+      while (q > r && cmp(q - sz, p) > 0) q -= sz;
       __ftl_qmove(tmp, p, sz);
-      do {
-        __ftl_qmove(q, q - sz, sz);
-        q -= sz;
-      } while (q > r && cmp(q - sz, tmp) > 0);
+      for (char* m = p; m > q; m -= sz) __ftl_qmove(m, m - sz, sz);
       __ftl_qmove(q, tmp, sz);
     }
   }
@@ -1272,13 +1270,11 @@ static void __ftl_msort3(char* a, char* tmp, unsigned long n, unsigned long sz,
   for (unsigned long lo = 0; lo < n; lo += 8) {
     char *r = a + lo * sz, *e = a + (lo + 8 < n ? lo + 8 : n) * sz;
     for (char* p = r + sz; p < e; p += sz) {
-      char* q = p;
-      if (cmp(q - sz, p, arg) <= 0) continue;
+      char* q = p - sz;
+      if (cmp(q, p, arg) <= 0) continue;
+      while (q > r && cmp(q - sz, p, arg) > 0) q -= sz;
       __ftl_qmove(tmp, p, sz);
-      do {
-        __ftl_qmove(q, q - sz, sz);
-        q -= sz;
-      } while (q > r && cmp(q - sz, tmp, arg) > 0);
+      for (char* m = p; m > q; m -= sz) __ftl_qmove(m, m - sz, sz);
       __ftl_qmove(q, tmp, sz);
     }
   }

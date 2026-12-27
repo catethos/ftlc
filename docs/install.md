@@ -11,9 +11,12 @@ curl -fsSL https://ftlc.sh | bash   # install the newest release in ~/.ftlc/bin
 ```
 
 ```sh
-ftlc upgrade   # the newest release (ftlc upgrade 0.4.24: that version)
+ftlc upgrade   # the newest release (ftlc upgrade 0.4.25: that version)
 ```
 
 ```sh
 rm -rf ~/.ftlc ~/.cache/ftlc   # remove FTLC and its compile cache
 ```
+
+`curl -fsSL https://ftlc.sh | FTLC_INSTALL=<dir> bash` installs in `<dir>/bin` instead. The cache is in `$FTLC_CACHE_DIR`
+when that is set, else in `$XDG_CACHE_HOME/ftlc` when that is.

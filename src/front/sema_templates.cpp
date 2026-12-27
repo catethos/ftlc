@@ -3046,7 +3046,7 @@ void Parser::targ_key_rare(const TArg& a, String& k) {
         else k += interner().name(f->name);
         k += ':';
         type_key_to(f->ty, k);
-        if (f->tmpl_inst) append_key_id(k, f);
+        if (f->tmpl_inst || (f->attrs & FnAttr::Internal)) append_key_id(k, f);
         return;
     }
 }

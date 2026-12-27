@@ -10,7 +10,11 @@ does not support gives one error (the few noted below throw at run time instead)
 - The output is one executable: static on Linux; on macOS and Windows it links only the system's own libraries.
   No shared libraries; `dlopen` returns null.
 - FTLC links only what it compiles: no prebuilt `.o`, `.a` or `.so`. Put a library's sources on the command line.
+- All source files of one command are compiled together; each header is read once.
+- A missing system header (`<sys/...>`, `<linux/...>` ...) is read as empty; `__has_include` gives 0.
 - `-f` options are a fixed list: an unknown one is an error. `-ffast-math` has no effect.
+- `-fno-exceptions` and `-fno-rtti` have no effect.
+- Any `-mavx512*` flag enables AVX-512 F, BW, DQ and VL together.
 - On Linux and Windows executables load at a fixed address (no PIE); on Linux the stack and the heap are still
   randomized. `-D_FORTIFY_SOURCE` and `-D_GLIBCXX_ASSERTIONS` have no effect. `-fhardened` turns on heap checks,
   and stack canaries on x86-64; other targets warn and go without canaries.
@@ -21,13 +25,20 @@ does not support gives one error (the few noted below throw at run time instead)
 
 - C is C23 with GNU extensions (`gnu23`) by default. C++ is C++23 (`__cplusplus` is `202302`); `-std=c++26`
   (`202400`) adds contracts (experimental).
+- Every `-std=c++` value below `c++26` compiles C++23: no `std::auto_ptr`, `register` or `throw(...)`.
 - C89 forms (implicit `int`, undeclared functions) are errors with every `-std`; GCC 14 accepts them with
   `-std=gnu89`.
 - Modules: only `import std;` and `import std.compat;`.
 - No decimal floats, nested functions, `.intel_syntax` or `ms_abi`.
+- No `ifunc`, `target` multiversioning, `weakref` or `#pragma weak`.
+- `_BitInt` is at most 128 bits.
+- No single object of 4 GiB or more (`malloc` has no limit).
+- In C++, `offsetof(S, a[n])` needs a constant `n`.
 - A function pointer holds a small number, not a code address. Assembly that calls through one, or puts one on a
   new stack as a return address (hand-written fiber switches), crashes. Call the function by name from a
   file-scope `asm` block (`call f`, `jmp f`); an `asm` statement inside a function cannot name it yet.
+- Machine code made at run time (a JIT) is callable through a cast pointer with up to 5 integer and 8
+  floating-point arguments and a word-sized or `void` result, not variadic.
 
 ## Numbers
 
@@ -40,6 +51,8 @@ does not support gives one error (the few noted below throw at run time instead)
 - `_Float16` and `__bf16` are experimental: computed in `float`, rounded when stored.
 - On arm64, macOS and WebAssembly `long double` has `double`'s precision. On Windows it is the 80-bit type of
   x86-64 Linux, in 16 bytes.
+- `long double _Complex` is `double _Complex`.
+- A bit-field wider than `int` keeps its declared type in arithmetic, as in Clang.
 
 ## Libraries
 
@@ -49,11 +62,24 @@ does not support gives one error (the few noted below throw at run time instead)
 - Seeded `<random>` distributions, `std::shuffle` and `std::sample` print other values than GCC's, also under `-fstrict-std`; the engines (`std::mt19937` ...), `std::seed_seq` and `std::generate_canonical` match.
 - `std::sort`, `std::partial_sort`, `std::nth_element` and the heap functions may leave equal elements (`-0.0` and `0.0`, records with equal keys) in another order than GCC, and make a different number of copies and moves.
 - The C++17 Bessel functions (`std::cyl_bessel_j`, `std::cyl_neumann`, `std::sph_bessel` ...) are not provided, and `__cpp_lib_math_special_functions` is not defined; a call is a compile error.
+- Nor are the C Bessel functions (`j0`, `y0`, `jn` ...).
+- `-fstrict-std` gives libstdc++'s `std::hash` values and glibc's `rand()` sequence.
+- Unordered containers iterate in another order than GCC's, also under `-fstrict-std`.
+- Out of memory, `new` throws `std::bad_alloc` only inside a `try` block of the same function; elsewhere, and in
+  containers and strings, the program stops.
+- Containers, strings, `std::make_shared` and `std::function` do not call a replaced `operator new`.
 - `std::vector<bool>` stores one byte per element.
 - `sizeof` of library types differs (`std::string` is 24 bytes).
+- `rbegin()` returns the container's own type, not `std::reverse_iterator<iterator>`.
+- `std::streampos` is a `long`.
+- No C++98 binders (`bind1st`, `mem_fun` ...) or `<strstream>`.
 - `std::regex` is ECMAScript only: a POSIX grammar compiles and throws `std::regex_error` at run time.
   `std::wregex` is an error.
 - Locales: only `"C"`, `"POSIX"`, `"C.UTF-8"` and `""`. `std::locale` with another name throws `std::runtime_error`
   at run time; `setlocale` returns null.
+- Wide-character functions (`iswalpha`, `towupper` ...) know only ASCII.
+- No `iconv`: UTF-8 only.
 - Time zones: `std::chrono` knows only UTC; on Linux `localtime` and `TZ` use the system's zone files.
 - No DNS: `getaddrinfo` takes numeric addresses, `localhost` and `/etc/hosts` names.
+- Threads cannot be cancelled (`pthread_cancel` returns `ENOSYS`); robust mutexes behave as normal ones; no
+  `mq_notify` with `SIGEV_THREAD`.

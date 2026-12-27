@@ -7922,6 +7922,135 @@ void Executable::begin(IR::Module& m) {
                 s_->memo_calls.push_back(g);
 }
 
+struct CpuCheck {
+    u8 code[320] = {};
+    u32 size = 0, disp = 0;
+    bool haswell = false;
+};
+constexpr StringView cpu_check_haswell = ": this program needs a CPU with AVX2 (Intel Haswell, 2013, or newer)\n";
+constexpr StringView cpu_check_newer = ": this program needs a newer CPU\n";
+constexpr CpuCheck cpu_check_code(u64 isa) {
+    CpuCheck c;
+    u32 need[10] = {};
+    for (const IsaCpuid& b : isa_cpuid)
+        if (isa & b.ext & ~(Sse2 | isa_unchecked)) need[b.word] |= u32{1} << b.bit;
+    u32 xcr = isa & isa_zmm_state ? 0xE6 : isa & isa_ymm_state ? 6 : 0;
+    bool any = false;
+    for (u32 w : need) any = any || w;
+    if (!any) return c;
+    if (xcr) need[1] |= u32{1} << 27;
+    auto byte = [&](u32 b) { c.code[c.size++] = u8(b); };
+    auto u32le = [&](u32 v) {
+        for (int i = 0; i < 4; ++i) byte(v >> (i * 8) & 0xFF);
+    };
+    auto patch32 = [&](u32 at, u32 v) {
+        for (int i = 0; i < 4; ++i) c.code[at + i] = u8(v >> (i * 8));
+    };
+    u32 fails[24] = {}, n_fails = 0;
+    bool far = false;
+    auto jump = [&](u32 op) {
+        if (far) byte(0x0F), byte(op + 0x10);
+        else byte(op);
+        fails[n_fails++] = c.size;
+        if (far) u32le(0);
+        else byte(0);
+    };
+    auto test = [&](u32 r, u32 mask) {
+        if (!mask) return;
+        byte(0xF7), byte(0xD0 | r);
+        if (mask <= 0xFF) {
+            if (r) byte(0xF6), byte(0xC0 | r);
+            else byte(0xA8);
+            byte(mask);
+        } else {
+            if (r) byte(0xF7), byte(0xC0 | r);
+            else byte(0xA9);
+            u32le(mask);
+        }
+        jump(0x75);
+    };
+    auto cpuid = [&](u32 leaf, i32 sub) {
+        byte(0xB8), u32le(leaf);
+        if (sub > 0) byte(0xB9), u32le(u32(sub));
+        else if (sub == 0) byte(0x31), byte(0xC9);
+        byte(0x0F), byte(0xA2);
+    };
+    for (;;) {
+        if (need[0] | need[1]) cpuid(1, -1), test(2, need[0]), test(1, need[1]);
+        if (xcr) {
+            for (u32 b : {0x31, 0xC9, 0x0F, 0x01, 0xD0}) byte(b);
+            test(0, xcr);
+        }
+        if ((need[2] | need[4] | need[5] | need[9] | need[8]) && !(need[1] >> 28 & 1)) {
+            for (u32 b : {0x31, 0xC0, 0x0F, 0xA2, 0x83, 0xF8}) byte(b);
+            byte(need[8] ? 0xD : 7);
+            jump(0x72);
+        }
+        if (need[2] | need[4] | need[5]) cpuid(7, 0), test(3, need[2]), test(1, need[4]), test(2, need[5]);
+        if (need[9]) cpuid(7, 1), test(0, need[9]);
+        if (need[8]) cpuid(0xD, 1), test(0, need[8]);
+        if (need[3] | need[6]) cpuid(0x80000001u, -1), test(1, need[3]), test(2, need[6]);
+        if (need[7]) cpuid(0x80000008u, -1), test(3, need[7]);
+        if (far || c.size - fails[0] - 1 < 128) break;
+        c.size = n_fails = 0, far = true;
+    }
+    u32 over = fails[--n_fails];
+    c.code[over - 1] ^= 1;
+    for (u32 k = 0; k < n_fails; ++k)
+        if (far) patch32(fails[k], c.size - fails[k] - 4);
+        else c.code[fails[k]] = u8(c.size - fails[k] - 1);
+    for (u32 b : {
+             0x48, 0x8B, 0x74, 0x24, 0x08,
+             0x48, 0x85, 0xF6, 0x74, 0x19,
+             0x48, 0x89, 0xF7, 0x31, 0xC0,
+             0x48, 0x83, 0xC9, 0xFF, 0xF2, 0xAE,
+             0x48, 0xF7, 0xD1, 0x8D, 0x51, 0xFF,
+             0x6A, 0x02, 0x5F, 0x6A, 0x01, 0x58, 0x0F, 0x05,
+             0x48, 0x8D, 0x35,
+         })
+        byte(b);
+    c.disp = c.size;
+    u32le(0);
+    c.haswell = (isa & Avx2) && !(isa & ~isa_haswell);
+    byte(0xBA), u32le(u32((c.haswell ? cpu_check_haswell : cpu_check_newer).size()));
+    for (u32 b : {0x6A, 0x02, 0x5F, 0x6A, 0x01, 0x58, 0x0F, 0x05, 0x6A, 0x01, 0x5F, 0xB8, 0xE7, 0x00, 0x00, 0x00, 0x0F, 0x05})
+        byte(b);
+    if (far) patch32(over, c.size - over - 4);
+    else c.code[over] = u8(c.size - over - 1);
+    return c;
+}
+constexpr u8 cpu_check_default[] = {
+    0xB8, 0x01, 0x00, 0x00, 0x00, 0x0F, 0xA2, 0xF7, 0xD1, 0xF7, 0xC1, 0x03, 0x12, 0xD8, 0x38, 0x75, 0x2C, 0x31,
+    0xC9, 0x0F, 0x01, 0xD0, 0xF7, 0xD0, 0xA8, 0x06, 0x75, 0x21, 0xB8, 0x07, 0x00, 0x00, 0x00, 0x31, 0xC9, 0x0F,
+    0xA2, 0xF7, 0xD3, 0xF7, 0xC3, 0x28, 0x01, 0x00, 0x00, 0x75, 0x0E, 0xB8, 0x01, 0x00, 0x00, 0x80, 0x0F, 0xA2,
+    0xF7, 0xD1, 0xF6, 0xC1, 0x21, 0x74, 0x41, 0x48, 0x8B, 0x74, 0x24, 0x08, 0x48, 0x85, 0xF6, 0x74, 0x19, 0x48,
+    0x89, 0xF7, 0x31, 0xC0, 0x48, 0x83, 0xC9, 0xFF, 0xF2, 0xAE, 0x48, 0xF7, 0xD1, 0x8D, 0x51, 0xFF, 0x6A, 0x02,
+    0x5F, 0x6A, 0x01, 0x58, 0x0F, 0x05, 0x48, 0x8D, 0x35, 0x00, 0x00, 0x00, 0x00, 0xBA, 0x45, 0x00, 0x00, 0x00,
+    0x6A, 0x02, 0x5F, 0x6A, 0x01, 0x58, 0x0F, 0x05, 0x6A, 0x01, 0x5F, 0xB8, 0xE7, 0x00, 0x00, 0x00, 0x0F, 0x05,
+};
+constexpr u32 cpu_check_default_disp = 99;
+static_assert([] {
+    CpuCheck c = cpu_check_code(isa_haswell);
+    bool same = c.size == sizeof cpu_check_default && c.disp == cpu_check_default_disp && c.haswell;
+    for (u32 k = 0; same && k < c.size; ++k) same = c.code[k] == cpu_check_default[k];
+    return same;
+}());
+
+static usize emit_cpu_check(Asm& a, u64 isa, StringView& msg) {
+    usize at = a.here();
+    if (isa == isa_haswell) {
+        std::memcpy(a.code.tail(sizeof cpu_check_default), cpu_check_default, sizeof cpu_check_default);
+        a.code.commit(sizeof cpu_check_default);
+        msg = cpu_check_haswell;
+        return at + cpu_check_default_disp;
+    }
+    CpuCheck c = cpu_check_code(isa);
+    if (!c.size) return SIZE_MAX;
+    std::memcpy(a.code.tail(c.size), c.code, c.size), a.code.commit(c.size);
+    msg = c.haswell ? cpu_check_haswell : cpu_check_newer;
+    return at + c.disp;
+}
+
 static void emit_start(Image& img, const Module& m, bool stack_protector) {
     Function* exit_fn = find_function(m, "__ftl_exit");
     if constexpr (target_os_windows) {
@@ -7945,11 +8074,15 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
     img.a.mov_r_i32(RAX, 158);
     img.a.syscall();
     constexpr StringView gate = "__ftl_cpu_gate";
+    bool own_gate = false;
     for (Function* f : m.funcs)
         if (f->name.size() == gate.size() && f->name == gate && !f->is_runtime) {
             img.add_call(img.a.call(), f);
+            own_gate = true;
             break;
         }
+    StringView msg;
+    usize msg_disp = own_gate ? SIZE_MAX : emit_cpu_check(img.a, m.isa & isa_haswell, msg);
     img.a.alu_rr(Alu::Xor, RBP, RBP, false);
     img.a.mov_rm(RDI, Mem{RSP, NoReg, 1, 0}, false);
     img.a.lea(RSI, Mem{RSP, NoReg, 1, 8});
@@ -7970,6 +8103,10 @@ static void emit_start(Image& img, const Module& m, bool stack_protector) {
     img.a.mov_rr(RDI, RAX, false);
     img.add_call(img.a.call(), exit_fn);
     img.a.ud2();
+    if (msg_disp != SIZE_MAX) {
+        img.a.patch32(msg_disp, u32(img.a.here() - msg_disp - 4));
+        std::memcpy(img.a.code.tail(msg.size()), msg.data(), msg.size()), img.a.code.commit(msg.size());
+    }
 }
 
 namespace {
@@ -8606,14 +8743,14 @@ Executable::CodeFacts Executable::code_facts(const IR::Function& f) {
 void Executable::write(const char* path) {
     IR::Module& m = *m_;
     Image& img = s_->img;
-    emit_start(img, m, opts_.stack_protector != 0);
-    usize code = img.a.code.size(), relocs = img.link.relocs.size();
+    usize code = img.a.code.size() + 512, relocs = img.link.relocs.size() + 16;
     auto code_of = [](const Function* f) -> FuncCode& { return *static_cast<FuncCode*>(f->code); };
     for (const Function* f : m.funcs)
         code += code_of(f).a.code.size() + 15, relocs += code_of(f).abs.size() + code_of(f).calls.size();
     img.a.code.reserve(code);
     prefault(img.a.code.data() + img.a.code.size(), img.a.code.capacity() - img.a.code.size());
     img.link.relocs.reserve(relocs);
+    emit_start(img, m, opts_.stack_protector != 0);
     img.link.debug = opts_.debug, img.link.input = opts_.input, img.link.cxx = opts_.cxx;
     img.link.symbols = opts_.symbols;
     if (opts_.debug) {

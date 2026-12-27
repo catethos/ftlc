@@ -2486,6 +2486,9 @@ struct Preprocessor {
         SrcLoc loc = in[i].loc();
         bool marker = d.empty() && in[i].kind == Tok::IntLit;
         if (!marker) ++i;
+        if (!poisoned.empty() && !at_line_end() && in[i].kind == Tok::Ident
+            && (d == "define" || d == "undef" || d == "ifdef" || d == "ifndef")) [[unlikely]]
+            poisoned_use(in[i]);
         if (!open_reads.empty() && (d.starts_with("if") || d.starts_with("elif"))) note_tests(i, d.ends_with("def"), d == "ifndef");
         if (d == "define") {
             if (at_line_end()) fatal(loc, "no macro name given in #define directive");
@@ -2660,6 +2663,11 @@ struct Preprocessor {
                        && (interner().name(in[i].sym) == "push_macro" || interner().name(in[i].sym) == "pop_macro")
                        && in[i + 1].kind == Tok::LParen && in[i + 2].kind == Tok::StrLit) {
                 push_pop_macro(interner().name(in[i].sym) == "push_macro", lx.strings[in[i + 2].str]);
+            } else if (!at_line_end() && in[i].kind == Tok::Ident && in[i].sym == sym_gcc
+                       && in[i + 1].kind == Tok::Ident && !in[i + 1].line_start
+                       && interner().name(in[i + 1].sym) == "poison") {
+                i += 2;
+                poison_names();
             } else if (lx.preprocessed && !at_line_end() && !(in[i].kind == Tok::Ident && in[i].sym == sym_once)) {
                 Token at = in[i];
                 pragma_operator(at, directive_text());
@@ -3085,6 +3093,70 @@ struct Preprocessor {
                 return;
             }
     }
+    Vec<u32> poisoned;
+    [[gnu::noinline]] void poison_names() {
+        for (; !at_line_end(); ++i) {
+            if (in[i].kind != Tok::Ident) fatal(in[i].loc(), "invalid #pragma GCC poison directive");
+            u32 sym = in[i].sym;
+            if (macros.find(sym) && !contains(poisoned, sym)) {
+                Diagnostic g;
+                g.loc = in[i].loc();
+                g.severity = DiagSeverity::Warning;
+                g.message = "poisoning existing macro \"" + String(interner().name(sym)) + "\"";
+                diag_report(std::move(g));
+            }
+            if (!contains(poisoned, sym)) poisoned.push_back(sym);
+            note_macro(sym);
+        }
+    }
+    [[gnu::noinline]] void poisoned_use(const Token& t) {
+        if (contains(poisoned, t.sym)) error(t.loc(), "attempt to use poisoned \"{}\"", interner().name(t.sym));
+    }
+    Vec<u64> pragma_messages_done;
+    [[gnu::noinline]] bool pragma_message_operator(const Token& str, const Token& op) {
+        SrcLoc loc{use_line(op), use_line(op) == op.line ? op.col : 1};
+        String sp = spell(str), d;
+        usize q = sp.find('"');
+        if (q == String::npos) return false;
+        for (usize i = q + 1; i + 1 < sp.size(); ++i)
+            d += sp[i] == '\\' && (sp[i + 1] == '"' || sp[i + 1] == '\\') ? sp[++i] : sp[i];
+        StringView s = d;
+        auto blank = [&](usize at) { return at < s.size() && (s[at] == ' ' || s[at] == '\t'); };
+        auto word = [&](StringView w) {
+            return s.starts_with(w) && (s.size() == w.size() || blank(w.size()) || s[w.size()] == '(' || s[w.size()] == '"');
+        };
+        auto skip_space = [&] {
+            while (blank(0)) s.remove_prefix(1);
+        };
+        skip_space();
+        int level = 0;
+        if (word("GCC")) {
+            s.remove_prefix(3);
+            skip_space();
+            level = word("error") ? 2 : word("warning") ? 1 : -1;
+            if (level < 0) return false;
+            s.remove_prefix(level == 2 ? 5 : 7);
+            skip_space();
+            loc.col = 1 + u32(d.size() - s.size());
+        } else if (!word("message") || lx.preprocessed) {
+            return false;
+        } else {
+            s.remove_prefix(7);
+        }
+        Vec<Token> toks;
+        String text(s);
+        if (!text.empty()) lex_code(text, loc, lx, toks);
+        usize j = !toks.empty() && toks[0].kind == Tok::LParen;
+        String msg;
+        for (; j < toks.size() && toks[j].kind == Tok::StrLit; ++j) msg += lx.strings[toks[j].str];
+        if (msg.empty() && level) return false;
+        u64 key = u64(loc.line) << 32 ^ u64(str.col) << 20 ^ str.line;
+        if (!contains(pragma_messages_done, key)) {
+            pragma_messages_done.push_back(key);
+            pp_message(loc, level, std::move(msg));
+        }
+        return level != 0;
+    }
     template <class Seq>
     bool pragma_push_pop(const Seq& seq, usize& k) {
         if (k + 3 >= seq.size() || seq[k + 1].kind != Tok::LParen || seq[k + 2].kind != Tok::StrLit
@@ -3095,6 +3167,11 @@ struct Preprocessor {
             while (!s.empty() && (s[0] == ' ' || s[0] == '\t')) s.remove_prefix(1);
         };
         skip_space();
+        if (strict_directives && (s.starts_with("GCC") || s.starts_with("message"))
+            && pragma_message_operator(seq[k + 2], seq[k])) [[unlikely]] {
+            k += 3;
+            return true;
+        }
         if (program_files && s == "once") {
             once[program_files->id[cur_file]] = 1;
             k += 3;
@@ -3421,8 +3498,11 @@ struct Preprocessor {
                 continue;
             }
             args.back().push_back(seq[k]);
-            if constexpr (std::is_same_v<Seq, TokenSpan>)
+            if constexpr (std::is_same_v<Seq, TokenSpan>) {
                 if (args.back().size() > 1) args.back().back().space = gap(seq[k - 1], seq[k]);
+                if (!poisoned.empty() && kind == Tok::Ident) [[unlikely]]
+                    poisoned_use(seq[k]);
+            }
         }
         if (args.size() == 1 && args[0].empty()) args.clear();
     }
@@ -3443,6 +3523,8 @@ struct Preprocessor {
                 continue;
             }
             if (t.kind == Tok::Ident && needs_expansion_check(t.sym)) {
+                if (!poisoned.empty()) [[unlikely]]
+                    poisoned_use(t);
                 usize k = i, k0 = i, had = dst->size();
                 expansion_line = t.line;
                 if (try_expand_from(t, in, k)) {
@@ -3648,7 +3730,7 @@ struct Preprocessor {
         if (!program_files || program_files->units.empty()) return false;
         if (!open_ifs.empty()) end_of_input_in_group(open_ifs.back());
         restore(unit_saved);
-        next_counter = 0, pushed_macros.clear(), user_macros.clear();
+        next_counter = 0, pushed_macros.clear(), user_macros.clear(), poisoned.clear();
         if (share) note_unit_reads();
         if (++unit_at == program_files->units.size()) return false;
         static const u32 sym_tu_end = interner().intern("__ftl_tu_end");

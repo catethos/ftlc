@@ -1840,9 +1840,29 @@ Type* Parser::enum_spec(StructDef* owner) {
                 && (tu_first_difference(d->at.first, enum_at) == SIZE_MAX || main_line(name_at.line) != 1))
                 same_as_prev = true;
         if (same_as_prev) enum_ty = prior;
-        else if (prior && prior->is_enum && (!is(Tok::LBrace) || !enum_scope(prior)))
+        else if (prior && prior->is_enum && (!is(Tok::LBrace) || !enum_scope(prior))) {
             enum_ty = prior;
-        else {
+            if (const EnumDef* pd = enum_def(prior); pd && pd->fixed && (fixed || scoped || is(Tok::LBrace))
+                && !in_runtime() && !is_dependent(underlying) && !is_dependent(prior)) {
+                const Type* u = Types::unqual(underlying);
+                if (u->kind != prior->kind || u->alt != prior->alt || u->chr != prior->chr || u->bitw != prior->bitw) {
+                    const Type* was = prior;
+                    for (const Type* c : {bool_type, char_type, uchar_type, schar_type, short_type, ushort_type,
+                                          int_type, uint_type, long_type, ulong_type, llong_type, ullong_type,
+                                          char8_type, char16_type, char32_type, wchar_type})
+                        if (c && c->kind == prior->kind && c->alt == prior->alt && c->chr == prior->chr) {
+                            was = c;
+                            break;
+                        }
+                    if (fixed || scoped)
+                        fatal(name_at, "enumeration '{}' redeclared with a different underlying type ('{}', not '{}')",
+                              interner().name(name), Types::display(underlying), Types::display(was));
+                    else
+                        fatal(name_at, "enumeration '{}' redeclared without its underlying type '{}'",
+                              interner().name(name), Types::display(was));
+                }
+            }
+        } else {
             String k = scope_prefix() + String(interner().name(name));
             enum_ty = new_enum(enum_key_used_.contains(k) ? k + "#" + std::to_string(enum_count_) : k);
         }
@@ -8693,6 +8713,13 @@ Expr* Parser::new_release(const NewRelease& r) {
                               r.t->is_class() && (r.cnt ? r.header != 0 : r.op[15] != '[' && !r.raw));
 }
 
+static Expr* alloc_mark(Expr* e, i64 kind) {
+    Expr* c = e;
+    while (c && (c->kind == ExprKind::Cast || c->kind == ExprKind::Comma)) c = c->kind == ExprKind::Cast ? c->a : c->b;
+    if (c && c->kind == ExprKind::Call && !c->ival) c->ival = kind;
+    return e;
+}
+
 Expr* Parser::new_expr(SrcLoc loc) {
     bool global = global_alloc_;
     global_alloc_ = false;
@@ -9100,8 +9127,10 @@ Expr* Parser::new_expr(SrcLoc loc) {
     bool null_ok = false;
     auto allocate = [&] {
         last_user_alloc_ = nullptr;
+        bool given = place;
         if (!place) place = user_alloc_aligned(t, "operator new", {int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc, global);
         if (!place) place = user_alloc(t, "operator new", {int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc, global);
+        if (!given && place) alloc_mark(place, 1);
         if (Vec<Func*> own; !place && alloc_ops_ && !global && !in_runtime() && t->is_struct() && t->sd
             && (collect_methods(t, interner().intern("operator new"), own), !own.empty()))
             fatal(loc, "no matching function for call to '{}::operator new'", Types::display(t));
@@ -9109,7 +9138,7 @@ Expr* Parser::new_expr(SrcLoc loc) {
         if (Expr* v = nothrow && !placed ? nothrow_via(place, int_lit(t->size ? t->size : 1, ulong_type, loc), loc) : nullptr)
             place = v, null_ok = via = true;
         if (!place && t->align > 16)
-            place = rt_call("aligned_alloc", {int_lit(t->align, ulong_type, loc), int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc);
+            place = alloc_mark(rt_call("aligned_alloc", {int_lit(t->align, ulong_type, loc), int_lit(t->size ? t->size : 1, ulong_type, loc)}, loc), 1);
         p = new_temp(ptr(t), loc);
         if (exc_active_ && fn_ && (!placed || del_fn)) {
             push_release({.t = t, .p = p, .del = del_fn, .args = std::move(del_args), .op = "operator delete", .loc = loc, .global = global, .nothrow = nothrow && !del_fn});
@@ -9162,7 +9191,7 @@ Expr* Parser::new_expr(SrcLoc loc) {
     Expr* seq = !place
         ? assign(
               var_ref(p, loc),
-              cast(
+              alloc_mark(cast(
                   nothrow
                       ? rt_call(zero ? "calloc" : "malloc",
                                 zero ? Vec<Expr*>{int_lit(1, ulong_type, loc), int_lit(t->size ? t->size : 1, ulong_type, loc)}
@@ -9174,7 +9203,7 @@ Expr* Parser::new_expr(SrcLoc loc) {
                             zero ? "__ftl_alloc" : "__ftl_alloc_raw", {int_lit(t->size ? t->size : 1, long_type)}, loc
                         ),
                   ptr(t)
-              )
+              ), 1)
           )
         : !zero
         ? assign(var_ref(p, loc), cast(place, ptr(t)))
@@ -9329,16 +9358,19 @@ Expr* Parser::array_new(Type* t, Expr* n, SrcLoc loc, Expr* list, bool zero, boo
               loc
           )
         : rt_call(zero ? "__ftl_alloc" : "__ftl_alloc_raw", {bytes}, loc);
+    alloc_mark(raw, 2);
     Expr* al = align ? align : int_lit(t->align, ulong_type, loc);
     Expr* over = !align && t->align <= 16 ? nullptr
         : throws && !nothrow_new_
         ? lib_call("__ftl_new_handled", {cast(bytes, ulong_type), cast(al, ulong_type), int_lit(0, bool_type, loc)}, loc)
         : rt_call(nothrow_new_ ? "aligned_alloc" : "__ftl_alloc_aligned", {al, cast(bytes, ulong_type)}, loc);
+    if (over) alloc_mark(over, 2);
     last_user_alloc_ = nullptr;
     Expr* u = align ? nullptr : user_alloc_aligned(t, "operator new[]", {cast(bytes, ulong_type)}, loc, global);
     if (!u && !align) u = user_alloc_aligned(t, "operator new", {cast(bytes, ulong_type)}, loc, global);
     if (!u && !align) u = user_alloc(t, "operator new[]", {cast(bytes, ulong_type)}, loc, global);
     if (!u && !align) u = user_alloc(t, "operator new", {cast(bytes, ulong_type)}, loc, true);
+    if (u) alloc_mark(u, 2);
     if (u && throws)
         u = comma(lib_call("__ftl_new_array_length",
                            {var_ref(cnt, loc), int_lit(sz, ulong_type, loc), int_lit(cookie, ulong_type, loc)}, loc),
@@ -9513,7 +9545,7 @@ Expr* Parser::delete_expr(SrcLoc loc) {
     }
     if (wall_ && !is_array && t->is_struct() && warn_on(Warn::DeleteNonVirtualDtor)) check_delete_dtor(t, loc);
     Expr* dyn_size = nullptr;
-    auto release = [&](Expr* mem) { return class_release(t, mem, dyn_size, is_array, global, loc); };
+    auto release = [&](Expr* mem) { return alloc_mark(class_release(t, mem, dyn_size, is_array, global, loc), is_array ? 6 : 5); };
     Func* destroying = nullptr;
     Type* destroying_tag = nullptr;
     bool vdtor = t->is_struct() && t->sd && t->sd->polymorphic

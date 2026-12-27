@@ -4447,19 +4447,36 @@ void Parser::finish_class(Type* st) {
                       Types::display(a).append(" ").append(signature(m)),
                       Types::display(r).append(" ").append(signature(v)));
         };
+        bool user = cxx() && !in_runtime() && !(sd->tmpl && sd->tmpl->runtime);
+        auto check_override = [&](Func* m, Func* v) {
+            check_return(m, v);
+            if (v->strict_noexcept && !m->is_noexcept && !m->nx_defer && user)
+                fatal(m->loc, "looser exception specification on overriding virtual function '{}'", signature(m));
+            if (v->is_final && !in_runtime())
+                fatal(m->loc, "virtual function '{}' overrides final function '{}'", signature(m), signature(v));
+        };
+        Vec<const StructDef*> others;
+        auto collect_others = [&](auto& self, const StructDef* c, int depth) -> void {
+            if (depth > 64) return;
+            const BaseSpec* prim = nullptr;
+            for (const BaseSpec& b : c->bases)
+                if (!prim && b.ty->sd->polymorphic && !b.is_virtual) prim = &b;
+            for (const BaseSpec& b : c->bases) {
+                if (!b.ty->sd->polymorphic) continue;
+                if (&b != prim) {
+                    if (std::ranges::contains(others, b.ty->sd)) continue;
+                    others.push_back(b.ty->sd);
+                }
+                self(self, b.ty->sd, depth + 1);
+            }
+        };
+        if (user) collect_others(collect_others, sd, 0);
         for (Func* m : sd->methods) {
             if (m->is_ctor || m->is_static) continue;
-            bool found = false;
+            bool found = false, secondary = false;
             for (usize i = 0; i < sd->vtable.size(); ++i)
                 if (overrides(m, sd->vtable[i])) {
-                    check_return(m, sd->vtable[i]);
-                    if (sd->vtable[i]->strict_noexcept && !m->is_noexcept && !m->nx_defer && !in_runtime()
-                        && !(sd->tmpl && sd->tmpl->runtime) && cxx())
-                        fatal(m->loc, "looser exception specification on overriding virtual function '{}'",
-                              signature(m));
-                    if (sd->vtable[i]->is_final && !in_runtime())
-                        fatal(m->loc, "virtual function '{}' overrides final function '{}'", signature(m),
-                              signature(sd->vtable[i]));
+                    check_override(m, sd->vtable[i]);
                     sd->vtable[i] = m;
                     m->vslot = i32(i);
                     m->is_virtual = true;
@@ -4468,7 +4485,14 @@ void Parser::finish_class(Type* st) {
                         fatal(toks_[c->at].loc(), "a virtual function cannot have contract specifiers");
                     break;
                 }
-            if (!found && !m->is_virtual && overrides_secondary(overrides_secondary, sd, m, 0)) m->is_virtual = true;
+            for (const StructDef* c : others)
+                for (Func* v : c->vtable)
+                    if (overrides(m, v)) {
+                        check_override(m, v);
+                        secondary = true;
+                    }
+            if (!found && !m->is_virtual && (secondary || (!user && overrides_secondary(overrides_secondary, sd, m, 0))))
+                m->is_virtual = true;
             if (!found && m->is_virtual) {
                 m->vslot = i32(sd->vtable.size());
                 sd->vtable.push_back(m);

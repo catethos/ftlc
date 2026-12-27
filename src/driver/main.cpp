@@ -89,7 +89,8 @@ struct WpArgs {
 
 void response_args(const char* a, Vec<char*>& out, int depth) {
     String text;
-    if (a[0] == '@' && a[1] && depth < 16) {
+    if (a[0] == '@' && a[1] && depth >= 16) Ftl::fatal("too many nested @-files (a loop?): '%s'", a + 1);
+    if (a[0] == '@' && a[1]) {
         if (Ftl::read_regular_file(a + 1, text, 0, true)) {
             Vec<String> words;
             String w;
@@ -421,8 +422,8 @@ constexpr Pair<const char*, const char*> help_topics[] = {
      "-funsigned-char\tplain char is unsigned\n"
      "-fwrapv\tsigned overflow wraps around\n"
      "-fno-strict-aliasing\taccesses through other types may alias\n"
-     "-fstrict-std\tfollow libstdc++ and glibc in more of what the\n"
-     "\tstandard leaves open (hash order, ...)\n"
+     "-fstrict-std\tgive libstdc++'s hash values and glibc's random\n"
+     "\tnumber sequence (the standard leaves both open)\n"
      "-fno-gnuc-macros\tdo not define __GNUC__ and the other GCC macros\n"
      "-fcontracts\tC++26 contracts (experimental)\n"
      "-pthread\tdefine _REENTRANT (threads need nothing else)\n"},
@@ -519,11 +520,12 @@ String target_topic() {
         "-fx87-long-double\tlong double is the x87 80-bit type\n",
         "-march=<cpu>\taccepted and ignored: the code is for ARMv8.1\n"
         "\twith LSE atomics\n",
-        "-mexec-model=reactor\tbuild a module without main: the host calls\n"
-        "\t_initialize, then the exports\n"
-        "-Wl,--max-memory=<bytes>\tthe most memory the module may grow to\n"
-        "-Wl,--export=<name>\texport the function <name> from the module\n"
-        "\tthe engine needs memory64, simd128 and (-O3) tail calls\n");
+        String("-mexec-model=reactor\tbuild a module without main: the host calls\n"
+               "\t_initialize, then the exports\n"
+               "-Wl,--max-memory=<bytes>\tthe most memory the module may grow to\n"
+               "-Wl,--export=<name>\texport the function <name> from the module\n") +
+            (Ftl::target_ptr_size == 8 ? "\tthe engine needs memory64, simd128 and (-O3) tail calls\n"
+                                       : "\tthe engine needs simd128 and (-O3) tail calls\n"));
     t += "-fsanitize=undefined\tcheck for undefined behavior while the program\n"
          "\truns (gcc's checks and names)\n"
          "-ftrapv\tsigned overflow ends the program\n"

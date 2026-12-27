@@ -1,5 +1,9 @@
 # Changes
 
+## 0.4.25 (2026-12-26)
+
+- Various bug fixes and performance improvements.
+
 ## 0.4.24 (2026-12-26)
 
 - Various bug fixes and performance improvements.

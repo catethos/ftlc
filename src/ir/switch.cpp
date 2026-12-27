@@ -633,6 +633,13 @@ bool SwitchFormer::form(Block* root) {
         max_depth = max(max_depth, d);
     }
     if (max_depth < (bits ? 4 : 3)) return false;
+    if (!bits && eqs + uns + sgn <= 5 && !(f.is_runtime && !f.user_body)) {
+        Vec<Pair<Block*, Block*>> kinds{{dflt, dflt_from}};
+        for (auto& t : targets)
+            if (kinds.size() <= 3 && !any_of(kinds, [&](const Pair<Block*, Block*>& q) { return alike(t, q); }))
+                kinds.push_back(t);
+        if (kinds.size() > 3) return false;
+    }
     if (!bits && range > 2 * cover && range > cover + 3 * u64(eqs)
         && root->loop_depth == 0 && (root->in_handler || f.name.starts_with("__ftl_exc_")))
         return false;

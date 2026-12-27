@@ -488,16 +488,17 @@ __attribute__((noinline)) void* __ftl_malloc_slow(unsigned long n) {
       h = __ftl_gap;
       __ftl_gap += sz + 16;
       __ftl_gap_left -= sz + 16;
+      if (h < __ftl_dirty_end) __ftl_last_block_zeroed = 0;
     } else if (sz + 16 <= __ftl_heap_left) {
       h = __ftl_heap;
       __ftl_heap += sz + 16;
       __ftl_heap_left -= sz + 16;
+      if (h < __ftl_dirty_end) __ftl_last_block_zeroed = 0;
     } else {
       h = __ftl_chunk(sz + 16);
       if (!h) { errno = 12; return 0; }
     }
     __ftl_mem_live += sz;
-    if (h < __ftl_dirty_end) __ftl_last_block_zeroed = 0;
     *(long*)h = sz | (c << 48);
     p = h + 16;
   }

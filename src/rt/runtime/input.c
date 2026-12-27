@@ -917,7 +917,7 @@ static int __ftl_sscan_one(const char* s, const char* f, char* ap) {
   for (f++; *f == 'l' || *f == 'h' || *f == 'z' || *f == 'j' || *f == 't' || *f == 'q'; f++)
     len = *f == 'h' ? (len == 1 ? 2 : 1) : *f == 'l' && len == 3 ? 4 : *f == 'l' ? 3 : 4;
   char cv = *f;
-  if (f[1] || !(cv == 'd' || cv == 'u' || cv == 'x' || cv == 'X' || cv == 'f' || cv == 'e' || cv == 'g')) return -2;
+  if (!(cv == 'd' || cv == 'u' || cv == 'x' || cv == 'X' || cv == 'f' || cv == 'e' || cv == 'g') || f[1]) return -2;
   while (__ftl_isspace((unsigned char)*s)) s++;
   if (!*s) return -1;
   const char* p = s + (*s == '-' || *s == '+');

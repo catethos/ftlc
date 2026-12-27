@@ -1337,6 +1337,44 @@ FILE* popen(const char* command, const char* mode) {
   if (fd >= 3) __ftl_stream_open(fd, 0, reading, 0);
   return (FILE*)(long)(fd + 1);
 }
+long __ftl_group_list(const char* user, unsigned gid, unsigned** out) {
+  unsigned long n = 1, cap = 32, ul = strlen(user);
+  unsigned* g = (unsigned*)malloc(cap * sizeof *g);
+  if (!g) return errno = 12, -1;
+  g[0] = gid;
+  FILE* fp = fopen("/etc/group", "re");
+  char* line = 0;
+  unsigned long lcap = 0;
+  while (fp && getdelim(&line, &lcap, '\n', fp) > 0) {
+    char* c1 = strchr(line, ':');
+    char* c2 = c1 ? strchr(c1 + 1, ':') : 0;
+    char* c3 = c2 ? strchr(c2 + 1, ':') : 0;
+    if (!c3 || c3 == c2 + 1) continue;
+    unsigned id = 0;
+    for (char* s = c2 + 1; *s >= '0' && *s <= '9'; s++) id = id * 10 + (unsigned)(*s - '0');
+    for (char* s = c3 + 1;;) {
+      char* e = s + strcspn(s, ",\n");
+      if ((unsigned long)(e - s) == ul && !memcmp(s, user, ul)) {
+        unsigned long k = 0;
+        while (k < n && g[k] != id) k++;
+        if (k < n) break;
+        if (n == cap) {
+          unsigned* m = (unsigned*)realloc(g, (cap *= 2) * sizeof *g);
+          if (!m) { free(g), free(line), fclose(fp); return errno = 12, -1; }
+          g = m;
+        }
+        g[n++] = id;
+        break;
+      }
+      if (*e != ',') break;
+      s = e + 1;
+    }
+  }
+  free(line);
+  if (fp) fclose(fp);
+  *out = g;
+  return (long)n;
+}
 int pclose(FILE* fp) {
   int fd = (int)((long)fp - 1), status = 0;
   if (!fp) return errno = 22, -1;

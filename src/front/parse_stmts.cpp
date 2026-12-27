@@ -906,8 +906,12 @@ Stmt* Parser::asm_blob(
 
 void Parser::define_asm_functions() {
     for (AsmFile& af : asm_files_) resolve_asm_symbols(af);
+    UnorderedMap<const Func*, u32> symbol_of;
+    for (const auto& [sym, f] : asm_symbol_funcs_)
+        if (sym != f->name && asm_funcs_.contains(sym)) symbol_of.emplace(f, sym);
     for (Func* f : prog_.funcs) {
         auto it = asm_funcs_.find(f->name);
+        if (auto s = symbol_of.find(f); it == asm_funcs_.end() && s != symbol_of.end()) it = asm_funcs_.find(s->second);
         if (it == asm_funcs_.end() || f->lazy || f->runtime) continue;
         if (f->body) {
             bool c_weak = weak_unit_.contains(f), asm_weak = asm_weak_.contains(it->first);
@@ -953,6 +957,8 @@ void Parser::resolve_asm_symbols(AsmFile& af) {
         else if (const Entry* e = lookup(sym); e && e->kind == EntryKind::Var && static_cast<Var*>(e->p)->global)
             t.var = static_cast<Var*>(e->p);
         else if (e && e->kind == EntryKind::Func) t.fn = static_cast<Func*>(e->p), t.c_fn = true;
+        else if (auto a = asm_symbol_funcs_.find(sym); a != asm_symbol_funcs_.end())
+            t.fn = a->second, t.c_fn = true;
         else if (Func* r = runtime_func(name)) t.fn = r, t.c_fn = true;
         else if (parse_setup.main_optional) t.missing = true;
         else fatal(where, "assembly: '{}' is not defined: include its header in one of the C files", name);
@@ -3676,7 +3682,9 @@ Stmt* Parser::statement_inner() {
             if (starts_decl())
                 if (Stmt* r = range_for_decl()) return r;
             if (!accept(Tok::Semi)) {
-                if (starts_decl()) {
+                if (!cxx() && (is_ident(S_static_assert) || is_ident(S__Static_assert)) && peek(1).kind == Tok::LParen) {
+                    static_assertion();
+                } else if (starts_decl()) {
                     s->init = local_decl();
                 } else if (cxx() && is(Tok::KwUsing)) {
                     s->init = statement();

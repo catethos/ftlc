@@ -73,7 +73,10 @@ int fdatasync(int fd) { return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_fdat
 long getrandom(void* p, unsigned long n, unsigned flags) { return __ftl_sysret(__builtin_syscall(__FTL_NR_getrandom, (long)p, (long)n, flags)); }
 int getentropy(void* p, unsigned long n) {
   if (n > 256) { errno = 5; return -1; }
-  return __ftl_sysret(__builtin_syscall(__FTL_NR_getrandom, (long)p, (long)n, 0)) == (long)n ? 0 : -1;
+  long r;
+  do r = __builtin_syscall(__FTL_NR_getrandom, (long)p, (long)n, 0);
+  while (r == -4);
+  return __ftl_sysret(r) == (long)n ? 0 : -1;
 }
 int gethostname(char* name, unsigned long len) {
   char u[6 * 65];
@@ -150,10 +153,16 @@ int sched_getcpu(void) {
 }
 int mlock(const void* a, unsigned long n) { return __ftl_sysret(__builtin_syscall(__FTL_NR_mlock, (long)a, (long)n)); }
 int munlock(const void* a, unsigned long n) { return __ftl_sysret(__builtin_syscall(__FTL_NR_munlock, (long)a, (long)n)); }
+#if defined(__aarch64__) && defined(__linux__)
+int getpagesize(void);
+#define __FTL_PAGE ((unsigned long)getpagesize())
+#else
+#define __FTL_PAGE 4096UL
+#endif
 long __ftl_phys_pages(int avail) {
   unsigned long si[16];
   if (__ftl_sysret(__builtin_syscall(__FTL_NR_sysinfo, (long)si)) < 0) return -1;
-  return (long)(si[avail ? 5 : 4] * (unsigned)si[13] / 4096);
+  return (long)(si[avail ? 5 : 4] * (unsigned)si[13] / __FTL_PAGE);
 }
 void* mremap(void* a, unsigned long n, unsigned long m, int flags, ...) {
   va_list ap;
@@ -267,7 +276,8 @@ struct __ftl_thread* __ftl_thread_create(void* (*fn)(void*), void* arg, long sta
 #if defined(__ftl_host_os__)
   long flags = stack, size = (tls + 128 + align + 4095) & ~4095L;
 #else
-  long flags = 0x3d0f00, size = (4096 + stack + tls + 64 + align + 4095) & ~4095L;
+  long g = (long)__FTL_PAGE;
+  long flags = 0x3d0f00, size = (g + stack + tls + 64 + align + g - 1) & -g;
 #endif
   char* map = __ftl_stack_reuse(size);
   int reused = map != 0;
@@ -276,7 +286,7 @@ struct __ftl_thread* __ftl_thread_create(void* (*fn)(void*), void* arg, long sta
     if (r < 0 && r > -4096) return 0;
     map = (char*)r;
 #if !defined(__ftl_host_os__)
-    __builtin_syscall(__FTL_NR_mprotect, (long)map, 4096, 0);
+    __builtin_syscall(__FTL_NR_mprotect, (long)map, g, 0);
 #endif
   }
   struct __ftl_thread* t = (struct __ftl_thread*)(map + size - 64);
@@ -455,7 +465,15 @@ int chown(const char* path, unsigned uid, unsigned gid) { return (int)__ftl_sysr
 int setuid(unsigned uid) { return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_setuid, (long)uid)); }
 int setgid(unsigned gid) { return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_setgid, (long)gid)); }
 int setgroups(unsigned long n, const unsigned* gids) { return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_setgroups, (long)n, (long)gids)); }
-int initgroups(const char* user, unsigned gid) { (void)user; return setgroups(1, &gid); }
+long __ftl_group_list(const char* user, unsigned gid, unsigned** out);
+int initgroups(const char* user, unsigned gid) {
+  unsigned* g;
+  long n = __ftl_group_list(user, gid, &g);
+  if (n < 0) return -1;
+  int r = setgroups((unsigned long)(n > 65536 ? 65536 : n), g);
+  free(g);
+  return r;
+}
 long sendmsg(int fd, const struct msghdr* m, int flags) { return __ftl_sysret(__builtin_syscall(__FTL_NR_sendmsg, fd, (long)m, flags)); }
 long recvmsg(int fd, struct msghdr* m, int flags) { return __ftl_sysret(__builtin_syscall(__FTL_NR_recvmsg, fd, (long)m, flags)); }
 int sendmmsg(int fd, struct mmsghdr* v, unsigned n, int flags) { return (int)__ftl_sysret(__builtin_syscall(__FTL_NR_sendmmsg, fd, (long)v, (long)n, flags)); }

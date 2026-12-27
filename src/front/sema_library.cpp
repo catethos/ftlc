@@ -781,7 +781,7 @@ Expr* Parser::string_method(Expr* s0, StringView name, Vec<Expr*>& args, SrcLoc 
     if (cxx() && name == "push_back" && args.size() == 1 && (args[0]->ty->is_ptr() || args[0]->ty->kind == TypeKind::Array))
         return soft_error(loc, "no matching member function for call to 'push_back' (it takes one character)");
     for (Expr*& a : args)
-        if (a->ty->nullp) a = cast(rvalue(a), ptr(Types::qual(char_type, Type::cv_const)));
+        if (a->ty->nullp) a = cast(rvalue(a), ptr(name == "copy" ? char_type : Types::qual(char_type, Type::cv_const)));
     usize nc = name == "append" || name == "assign" || name == "resize" ? 2 : name == "insert" ? 3 : name == "replace" ? 4 : 0;
     auto pos = [&](usize i) { return args[i]->ty->is_integer() && !args[i]->ty->is_ptr(); };
     if (Expr* x = args.empty() ? nullptr : args.back(); cxx() && x && x->ty->is_arith() && !x->ty->is_struct()
@@ -4334,6 +4334,7 @@ Expr* Parser::builtin_call(StringView name, SrcLoc loc) {
                 if (t->kind != TypeKind::Struct || !t->sd) fatal(loc, "offsetof: its type is not a complete class type");
                 const Field* f = find_field(t, expect(Tok::Ident).sym, &fo);
                 if (!f) fatal(loc, "offsetof: no such member");
+                if (f->bit_width) fatal(loc, "offsetof: the member is a bit-field");
                 off += fo;
                 t = f->ty;
             }
